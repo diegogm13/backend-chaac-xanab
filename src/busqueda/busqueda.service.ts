@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ProductosService } from '../productos/productos.service';
-import { Channel3Service } from '../channel3/channel3.service';
+import { Channel3Service, NIKE } from '../channel3/channel3.service';
 import { ExternalProduct } from '../channel3/external-product.model';
 import { ElasticsearchService } from '../elasticsearch/elasticsearch.service';
 import { ProductoDocumentoES } from '../elasticsearch/producto-documento.model';
@@ -25,6 +25,8 @@ export class BusquedaService {
     ownProducts: unknown[];
     externalProducts: ExternalProduct[];
     motor: 'elasticsearch' | 'supabase';
+    /** Solo cuando no hay productos propios: buscador oficial de Nike con la misma consulta. */
+    officialSearchUrl?: string;
   }> {
     const elasticsearchDisponible = await this.elasticsearchService.estaDisponible();
 
@@ -49,8 +51,15 @@ export class BusquedaService {
       return { ownProducts, externalProducts: [], motor: 'supabase' };
     }
 
-    const externalProducts = await this.channel3Service.search(q);
-    return { ownProducts: [], externalProducts, motor: elasticsearchDisponible ? 'elasticsearch' : 'supabase' };
+    // Sin productos propios: se busca en Nike (solo productos Nike/Jordan, priorizando la oferta
+    // de nike.com) y siempre se devuelve el enlace al buscador oficial de Nike.
+    const externalProducts = await this.channel3Service.search(q, 12, { marca: NIKE });
+    return {
+      ownProducts: [],
+      externalProducts,
+      motor: elasticsearchDisponible ? 'elasticsearch' : 'supabase',
+      officialSearchUrl: NIKE.urlBusqueda(q),
+    };
   }
 }
 

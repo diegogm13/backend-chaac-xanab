@@ -10,6 +10,24 @@ import {
 
 const CHANNEL3_SEARCH_URL = 'https://api.trychannel3.com/v1/search';
 
+/** Marca cuya tienda oficial se usa como respaldo cuando Chaac Xanab no tiene el producto. */
+export interface MarcaOficial {
+  nombre: string;
+  /** Nombres de marca que se aceptan en los resultados (Jordan es una línea de Nike). */
+  alias: RegExp;
+  /** Dominio de la tienda oficial; sus ofertas tienen prioridad. */
+  dominio: string;
+  /** Buscador oficial de la marca (siempre disponible, aunque Channel3 no encuentre nada). */
+  urlBusqueda: (q: string) => string;
+}
+
+export const NIKE: MarcaOficial = {
+  nombre: 'Nike',
+  alias: /^(nike|jordan|air jordan)\b/i,
+  dominio: 'nike.com',
+  urlBusqueda: (q) => `https://www.nike.com/mx/w?q=${encodeURIComponent(q.trim())}`,
+};
+
 // Chaac Xanab es una tienda 100% de calzado — el slug real se confirmó contra
 // GET /v1/categories/search?query=shoes (Channel3), no es un valor inventado.
 const CATEGORIA_ZAPATOS = 'shoes';
@@ -30,8 +48,14 @@ export class Channel3Service {
     this.apiKey = this.config.get<string>('CHANNEL3_API_KEY');
   }
 
-  /** Busca productos en Channel3. Nunca lanza: si algo falla, regresa []. */
-  async search(query: string, limit = 12): Promise<ExternalProduct[]> {
+  /**
+   * Busca productos en Channel3. Nunca lanza: si algo falla, regresa [].
+   * Con [marca] la consulta se hace como "<marca> <query>", se descartan los productos de otras
+   * marcas y, entre las ofertas, se prefiere la de la tienda oficial (dominio de la marca).
+   */
+  async search(query: string, limit = 12, opciones: { marca?: MarcaOficial } = {}): Promise<ExternalProduct[]> {
+    const marca = opciones.marca;
+    if (marca) query = `${marca.nombre} ${query}`;
     if (!this.apiKey) {
       this.logger.warn(
         'CHANNEL3_API_KEY no configurada — se omite la búsqueda externa',
@@ -84,19 +108,24 @@ export class Channel3Service {
       return [];
     }
 
-    const productos = this.normalizar(data.products ?? []);
+    let crudos = data.products ?? [];
+    if (marca) {
+      crudos = crudos.filter((p) => p.brands?.some((b) => marca.alias.test(b.name ?? '')));
+    }
+    const productos = this.normalizar(crudos, marca);
     this.cache.set(cacheKey, productos, CACHE_TTL_MS);
     return productos;
   }
 
-  private normalizar(productos: Channel3Product[]): ExternalProduct[] {
+  private normalizar(productos: Channel3Product[], marca?: MarcaOficial): ExternalProduct[] {
     return productos
-      .map((p) => this.normalizarProducto(p))
+      .map((p) => this.normalizarProducto(p, marca))
       .filter((p): p is ExternalProduct => p !== null);
   }
 
-  private normalizarProducto(p: Channel3Product): ExternalProduct | null {
-    const oferta = this.mejorOferta(p.offers);
+  private normalizarProducto(p: Channel3Product, marca?: MarcaOficial): ExternalProduct | null {
+    const oficial = marca ? p.offers?.filter((o) => o.domain?.endsWith(marca.dominio)) : undefined;
+    const oferta = this.mejorOferta(oficial?.length ? oficial : p.offers);
     if (!oferta) return null; // sin oferta no hay a dónde mandar al usuario
 
     const imagenPrincipal =
