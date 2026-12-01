@@ -86,12 +86,33 @@ export class WebAuthnService {
 
   // ─── Registro ────────────────────────────────────────────────────────────────
 
-  async generateRegistrationChallenge(dto: RegisterChallengeDto) {
-    // Verificar que el usuario existe
+  /** ¿El usuario ya tiene una huella registrada? */
+  async estado(sesion: JwtPayload): Promise<{ registrada: boolean; creada?: string }> {
+    const { data } = await this.supabase.db
+      .from('credenciales_biometricas')
+      .select('created_at')
+      .eq('user_id', sesion.sub)
+      .maybeSingle();
+    return data ? { registrada: true, creada: data.created_at } : { registrada: false };
+  }
+
+  /** Elimina la huella del usuario de la sesión. */
+  async eliminarCredencial(sesion: JwtPayload): Promise<{ eliminada: boolean }> {
+    const { data, error } = await this.supabase.db
+      .from('credenciales_biometricas')
+      .delete()
+      .eq('user_id', sesion.sub)
+      .select('id');
+    if (error) throw new BadRequestException('No se pudo quitar la huella. Inténtalo de nuevo.');
+    return { eliminada: (data?.length ?? 0) > 0 };
+  }
+
+  async generateRegistrationChallenge(sesion: JwtPayload, dto: RegisterChallengeDto) {
+    // El usuario sale del token, no del cuerpo de la petición.
     const { data: user } = await this.supabase.db
       .from('usuarios')
-      .select('id, email')
-      .eq('email', dto.email.toLowerCase())
+      .select('id, email, name')
+      .eq('id', sesion.sub)
       .maybeSingle();
 
     if (!user) throw new NotFoundException('Usuario no encontrado. Regístrate primero.');
@@ -105,13 +126,14 @@ export class WebAuthnService {
 
     if (existingCred) throw new ConflictException('Ya tienes una credencial biométrica registrada.');
 
-    await this.cleanExpiredChallenges(dto.email);
+    const email = user.email.toLowerCase();
+    await this.cleanExpiredChallenges(email);
 
     const options = await generateRegistrationOptions({
       rpName:                 this.rpName,
       rpID:                   this.rpId,
-      userName:               dto.email,
-      userDisplayName:        dto.displayName,
+      userName:               email,
+      userDisplayName:        dto.displayName ?? user.name ?? email,
       attestationType:        'none',
       authenticatorSelection: {
         authenticatorAttachment: 'platform',
@@ -121,22 +143,22 @@ export class WebAuthnService {
       timeout: 60_000,
     });
 
-    await this.saveChallenge(dto.email, options.challenge);
+    await this.saveChallenge(email, options.challenge);
 
     return options; // El frontend usa esto directamente para navigator.credentials.create()
   }
 
-  async verifyRegistration(dto: RegisterVerifyDto) {
-    const expectedChallenge = await this.consumeChallenge(dto.email);
-
-    // Obtener usuario
+  async verifyRegistration(sesion: JwtPayload, dto: RegisterVerifyDto) {
+    // Obtener usuario a partir del token
     const { data: user } = await this.supabase.db
       .from('usuarios')
       .select('id, email, role, name')
-      .eq('email', dto.email.toLowerCase())
+      .eq('id', sesion.sub)
       .maybeSingle();
 
     if (!user) throw new NotFoundException('Usuario no encontrado.');
+
+    const expectedChallenge = await this.consumeChallenge(user.email.toLowerCase());
 
     // Reconstruir el formato RegistrationResponseJSON que espera @simplewebauthn/server
     const response: RegistrationResponseJSON = {
@@ -183,7 +205,11 @@ export class WebAuthnService {
         counter:       counter,
       });
 
-    if (error) throw new BadRequestException(error.message);
+    if (error) {
+      // 23505 = ya existe una credencial para este usuario (dos registros a la vez)
+      if (error.code === '23505') throw new ConflictException('Ya tienes una credencial biométrica registrada.');
+      throw new BadRequestException('No se pudo guardar la huella. Inténtalo de nuevo.');
+    }
 
     return { verified: true, message: 'Credencial biométrica registrada correctamente.' };
   }

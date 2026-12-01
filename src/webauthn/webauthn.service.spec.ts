@@ -24,6 +24,7 @@ function buildChain(data: unknown, error: unknown = null) {
 }
 
 describe('WebAuthnService', () => {
+  const sesion = { sub: 'user-1', email: 'a@b.com', role: 'customer', name: 'Ana' };
   let service: WebAuthnService;
   let mockFrom: jest.Mock;
 
@@ -63,9 +64,7 @@ describe('WebAuthnService', () => {
         .mockReturnValueOnce(buildChain(null))   // cleanExpired
         .mockReturnValueOnce(buildChain(null));  // saveChallenge
 
-      const result = await service.generateRegistrationChallenge({
-        email: 'a@b.com', displayName: 'Ana',
-      });
+      const result = await service.generateRegistrationChallenge(sesion, { displayName: 'Ana' });
 
       expect(result).toHaveProperty('challenge');
       expect(result).toHaveProperty('rp');
@@ -75,7 +74,7 @@ describe('WebAuthnService', () => {
       mockFrom.mockReturnValueOnce(buildChain(null));
 
       await expect(
-        service.generateRegistrationChallenge({ email: 'no@existe.com', displayName: 'X' }),
+        service.generateRegistrationChallenge(sesion, { displayName: 'X' }),
       ).rejects.toThrow(NotFoundException);
     });
 
@@ -85,8 +84,38 @@ describe('WebAuthnService', () => {
         .mockReturnValueOnce(buildChain({ id: 'cred-1' })); // ya existe credencial
 
       await expect(
-        service.generateRegistrationChallenge({ email: 'a@b.com', displayName: 'Ana' }),
+        service.generateRegistrationChallenge(sesion, { displayName: 'Ana' }),
       ).rejects.toThrow(ConflictException);
+    });
+
+    it('usa el usuario del token aunque el cuerpo traiga otro correo', async () => {
+      const usuarios = buildChain({ id: 'user-1', email: 'a@b.com', name: 'Ana' });
+      mockFrom
+        .mockReturnValueOnce(usuarios)
+        .mockReturnValueOnce(buildChain(null))
+        .mockReturnValueOnce(buildChain(null))
+        .mockReturnValueOnce(buildChain(null));
+
+      const r = await service.generateRegistrationChallenge(sesion, { email: 'victima@b.com', displayName: 'X' });
+
+      expect(usuarios['eq']).toHaveBeenCalledWith('id', 'user-1');
+      expect(r.user.name).toBe('a@b.com');
+    });
+  });
+
+  describe('estado y eliminación de la huella', () => {
+    it('estado: registrada con fecha o no registrada', async () => {
+      mockFrom.mockReturnValueOnce(buildChain({ created_at: '2026-12-01T10:00:00Z' }));
+      await expect(service.estado(sesion)).resolves.toEqual({ registrada: true, creada: '2026-12-01T10:00:00Z' });
+      mockFrom.mockReturnValueOnce(buildChain(null));
+      await expect(service.estado(sesion)).resolves.toEqual({ registrada: false });
+    });
+
+    it('eliminarCredencial borra solo la del usuario de la sesión', async () => {
+      const cadena = buildChain([{ id: 'cred-1' }]);
+      mockFrom.mockReturnValueOnce(cadena);
+      await expect(service.eliminarCredencial(sesion)).resolves.toEqual({ eliminada: true });
+      expect(cadena['eq']).toHaveBeenCalledWith('user_id', 'user-1');
     });
   });
 

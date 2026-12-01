@@ -1,16 +1,18 @@
-import { IsEmail, IsString, IsNotEmpty } from 'class-validator';
+import { IsEmail, IsString, IsNotEmpty, IsOptional } from 'class-validator';
 
+// En el registro el usuario sale del token (JwtAuthGuard). El correo se acepta solo para
+// que los clientes que ya lo envían sigan funcionando, pero se ignora.
 export class RegisterChallengeDto {
-  @IsEmail()
-  email: string;
+  @IsOptional() @IsEmail()
+  email?: string;
 
-  @IsString() @IsNotEmpty()
-  displayName: string;
+  @IsOptional() @IsString() @IsNotEmpty()
+  displayName?: string;
 }
 
 export class RegisterVerifyDto {
-  @IsEmail()
-  email: string;
+  @IsOptional() @IsEmail()
+  email?: string;
 
   @IsString() @IsNotEmpty()
   credentialId: string;       // base64url
