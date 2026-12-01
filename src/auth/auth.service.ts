@@ -58,19 +58,57 @@ export class AuthService {
 
     if (error) throw new BadRequestException(error.message);
 
-    // Supabase Auth dispara el correo de verificación
-    try {
-      const frontendUrl = this.config.get<string>('FRONTEND_URL', 'https://chaacxanab.vercel.app');
-      await this.supabase.auth.auth.signUp({
-        email: dto.email.toLowerCase(),
-        password: crypto.randomUUID(),
-        options: { emailRedirectTo: `${frontendUrl}/verify-email` },
-      });
-    } catch (authErr) {
-      console.error('[Auth] Error al enviar correo de verificación:', authErr);
-    }
+    await this.enviarVerificacion(dto.email);
 
     return { message: 'Te enviamos un correo de verificación. Revisa tu bandeja de entrada.' };
+  }
+
+  /** Dominio del sitio para el enlace de verificación (antes el valor por defecto era un dominio inexistente). */
+  private frontendUrl(): string {
+    return this.config.get<string>('FRONTEND_URL') ?? this.config.get<string>('WEBAUTHN_ORIGIN') ?? 'https://chaac-xanab-dg.vercel.app';
+  }
+
+  /**
+   * Pide a Supabase Auth que mande el correo de verificación.
+   * Supabase Auth guarda sus propias cuentas (auth.users). Si ya existe una para este correo
+   * —por ejemplo, de un usuario que se borró de la tienda y vuelve a registrarse—, signUp responde
+   * "ok" pero NO envía nada. Como la tienda no tiene ese usuario verificado, esa cuenta vieja se
+   * elimina primero para que el correo sí salga. Nunca lanza: devuelve si se pudo pedir el envío.
+   */
+  private async enviarVerificacion(email: string): Promise<boolean> {
+    const correo = email.toLowerCase();
+    try {
+      const vieja = await this.buscarCuentaAuth(correo);
+      if (vieja) {
+        const { error } = await this.supabase.db.auth.admin.deleteUser(vieja);
+        if (error) console.error('[Auth] No se pudo limpiar la cuenta anterior de Supabase Auth:', error.message);
+      }
+      const { error } = await this.supabase.auth.auth.signUp({
+        email: correo,
+        password: crypto.randomUUID(),
+        options: { emailRedirectTo: `${this.frontendUrl()}/verify-email` },
+      });
+      if (error) {
+        console.error('[Auth] Supabase no envió el correo de verificación:', error.message);
+        return false;
+      }
+      return true;
+    } catch (authErr) {
+      console.error('[Auth] Error al enviar correo de verificación:', authErr);
+      return false;
+    }
+  }
+
+  /** Id de la cuenta de Supabase Auth con ese correo, si existe. */
+  private async buscarCuentaAuth(correo: string): Promise<string | null> {
+    for (let page = 1; page <= 50; page++) {
+      const { data, error } = await this.supabase.db.auth.admin.listUsers({ page, perPage: 200 });
+      if (error) throw error;
+      const cuenta = data.users.find((u) => u.email?.toLowerCase() === correo);
+      if (cuenta) return cuenta.id;
+      if (data.users.length < 200) return null;
+    }
+    return null;
   }
 
   // ─── Verificar email ─────────────────────────────────────────────────────────
@@ -121,14 +159,9 @@ export class AuthService {
       return { message: 'Si el correo existe y no está verificado, recibirás un nuevo enlace.' };
     }
 
-    try {
-      await this.supabase.auth.auth.resend({
-        type: 'signup',
-        email: emailAddress.toLowerCase(),
-      });
-    } catch (authErr) {
-      console.error('[Auth] Error reenviando verificación:', authErr);
-    }
+    // resend() no sirve si la cuenta de Supabase Auth ya estaba confirmada (de un registro anterior):
+    // se usa el mismo envío del registro, que limpia esa cuenta vieja.
+    await this.enviarVerificacion(emailAddress);
 
     return { message: 'Si el correo existe y no está verificado, recibirás un nuevo enlace.' };
   }
